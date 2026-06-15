@@ -1,20 +1,18 @@
-#!/usr/bin/env python3
 
-from pathlib import Path
-from tempfile import NamedTemporaryFile
+import csv
 from io import BytesIO
+from pathlib import Path
 
 import requests
-from openpyxl import load_workbook, Workbook
+from openpyxl import load_workbook
 
 
 SOURCE_URL = "https://e.csp.gov.lv/mansuzn/Home/IzdrukatSarakstu"
 
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = REPO_ROOT / "data"
 
-RESET_OUTPUT_PATH = DATA_DIR / "csp_nace_reset.xlsx"
+CSV_OUTPUT_PATH = DATA_DIR / "csp_nace_reset.csv"
 
 DOWNLOAD_TIMEOUT_SECONDS = 120
 
@@ -49,39 +47,55 @@ def download_xlsx(url: str) -> bytes:
     return content
 
 
-
 def reset_dimensions_if_supported(worksheet) -> None:
     if hasattr(worksheet, "reset_dimensions"):
         worksheet.reset_dimensions()
 
 
-def rebuild_xlsx_with_reset_dimensions(source_content: bytes, output_path: Path) -> None:
-    source_wb = load_workbook(
+def clean_csv_value(value):
+    if value is None:
+        return ""
+
+    return value
+
+
+def xlsx_to_csv_with_reset_dimensions(
+    source_content: bytes,
+    output_path: Path,
+) -> None:
+    workbook = load_workbook(
         BytesIO(source_content),
         read_only=True,
         data_only=True,
     )
 
-    target_wb = Workbook(write_only=True)
-
     try:
-        if target_wb.worksheets:
-            target_wb.remove(target_wb.worksheets[0])
+        if not workbook.worksheets:
+            raise ValueError("Downloaded XLSX contains no worksheets.")
 
-        for source_ws in source_wb.worksheets:
-            reset_dimensions_if_supported(source_ws)
-
-            target_ws = target_wb.create_sheet(title=source_ws.title)
-
-            for row in source_ws.iter_rows(values_only=True):
-                target_ws.append(row)
+        worksheet = workbook.worksheets[0]
+        reset_dimensions_if_supported(worksheet)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        target_wb.save(output_path)
+
+        with output_path.open(
+            mode="w",
+            newline="",
+            encoding="utf-8-sig",
+        ) as f:
+            writer = csv.writer(f, delimiter=",", quoting=csv.QUOTE_MINIMAL)
+
+            rows_written = 0
+
+            for row in worksheet.iter_rows(values_only=True):
+                writer.writerow([clean_csv_value(value) for value in row])
+                rows_written += 1
+
+        if rows_written == 0:
+            raise ValueError("Downloaded XLSX was opened, but no rows were written.")
 
     finally:
-        source_wb.close()
-        target_wb.close()
+        workbook.close()
 
 
 def main() -> None:
@@ -89,9 +103,12 @@ def main() -> None:
 
     content = download_xlsx(SOURCE_URL)
 
-    rebuild_xlsx_with_reset_dimensions(content, RESET_OUTPUT_PATH)
+    xlsx_to_csv_with_reset_dimensions(
+        source_content=content,
+        output_path=CSV_OUTPUT_PATH,
+    )
 
-    print(f"Clean XLSX saved to: {RESET_OUTPUT_PATH}")
+    print(f"CSV saved to: {CSV_OUTPUT_PATH}")
 
 
 if __name__ == "__main__":
